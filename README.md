@@ -41,3 +41,9 @@ La [validación del frontend del 15 de noviembre de 2026](https://github.com/Gue
 ## Estado del portafolio
 
 Versión candidata: `feature/optimizacion-visual`. Backend candidato: `security/phase-1-pilot-config` de AXIOUS. Pendiente: prueba conjunta de autenticación, permisos, movimientos y reportes con datos ficticios, revisión de dependencia y demo. No se afirma una instalación industrial en producción ni se publican datos de clientes.
+
+## Demo de prueba en Render
+
+[SalmoTrack v3 — entorno de prueba](https://salmotrack-v3-prueba.onrender.com)
+
+URL facilitada por el propietario el 3 de diciembre de 2026. Disponibilidad, versión desplegada, origen del backend y flujos funcionales pendientes de verificar. No introducir datos reales ni modificar el servicio desde este PR.
