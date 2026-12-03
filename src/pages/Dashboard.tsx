@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { SensitiveText } from "@/privacy/EvidenceMode";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, Cell } from "recharts";
-import { Box, Bell, ArrowUpRight, Clock, XCircle } from "lucide-react";
+import { Box, Bell, Package, MapPin, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { toast } from "sonner";
+import { toast } from "@/privacy/notifications";
 import { useRole } from "@/context/RoleContext";
 import {
   ApiAlerta,
@@ -19,7 +20,15 @@ import {
 } from "@/lib/api";
 import { estadoColor } from "@/lib/inventory";
 
-const KpiCard = ({ label, value, sub, icon: Icon, accent }: any) => (
+interface KpiCardProps {
+  label: string;
+  value: string | number;
+  sub?: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+}
+
+const KpiCard = ({ label, value, sub, icon: Icon, accent }: KpiCardProps) => (
   <div className="kpi-card">
     <div className="flex items-start justify-between">
       <div>
@@ -51,14 +60,14 @@ function prettyType(tipo: ApiMovimientoListItem["tipo"]) {
 
 function alertColor(severidad: ApiAlerta["severidad"]) {
   if (severidad === "critica") return "bg-destructive";
-  if (severidad === "media") return "bg-status-medio";
+  if (severidad === "aviso") return "bg-status-medio";
   return "bg-secondary";
 }
 
 export default function Dashboard() {
-  const { accessToken, setOnline, usuario } = useRole();
+  const { accessToken, can } = useRole();
   const queryClient = useQueryClient();
-  const canReview = usuario.rol === "jefe_bodega" || usuario.rol === "super_admin";
+  const canReview = can("movimiento:approve");
   const [rejecting, setRejecting] = useState<ApiMovimientoListItem | null>(null);
   const [motivo, setMotivo] = useState("");
 
@@ -96,7 +105,7 @@ export default function Dashboard() {
     retry: false,
     queryFn: async () => {
       const params = new URLSearchParams({
-        estado: "pendiente",
+        pendientes: "true",
         limit: "20",
       });
       const response = await fetchMovimientos(accessToken!, params.toString());
@@ -139,29 +148,6 @@ export default function Dashboard() {
     },
   });
 
-  const hasLiveSuccess =
-    kpisQuery.isSuccess ||
-    galponesQuery.isSuccess ||
-    alertasQuery.isSuccess ||
-    (canReview && pendingQuery.isSuccess);
-
-  const hasLiveFailure =
-    kpisQuery.isError &&
-    galponesQuery.isError &&
-    alertasQuery.isError &&
-    (!canReview || pendingQuery.isError);
-
-  useEffect(() => {
-    if (hasLiveSuccess) {
-      setOnline(true);
-      return;
-    }
-
-    if (hasLiveFailure) {
-      setOnline(false);
-    }
-  }, [hasLiveFailure, hasLiveSuccess, setOnline]);
-
   const chartData = galponesQuery.data ?? [];
   const liveKpis = kpisQuery.data;
   const recentAlerts = (alertasQuery.data ?? []).slice(0, 4);
@@ -185,17 +171,17 @@ export default function Dashboard() {
           accent="bg-destructive/10 text-destructive"
         />
         <KpiCard
-          label="Movimientos Hoy"
-          value={liveKpis ? String(liveKpis.movimientos_hoy) : kpisQuery.isLoading ? "..." : "--"}
+          label="Ítems"
+          value={liveKpis ? String(liveKpis.total_items) : kpisQuery.isLoading ? "..." : "--"}
           sub={liveKpis ? "Dato live desde backend" : "Sin datos live disponibles"}
-          icon={ArrowUpRight}
+          icon={Package}
           accent="bg-status-disponible/10 text-status-disponible"
         />
         <KpiCard
-          label="Prox. Vencimiento"
-          value={liveKpis?.proximo_vencimiento != null ? `${liveKpis.proximo_vencimiento} dias` : kpisQuery.isLoading ? "..." : "--"}
+          label="Ubicaciones libres"
+          value={liveKpis ? String(liveKpis.ubicaciones_libres) : kpisQuery.isLoading ? "..." : "--"}
           sub={liveKpis ? "Dato live desde backend" : "Sin datos live disponibles"}
-          icon={Clock}
+          icon={MapPin}
           accent="bg-status-medio/10 text-status-medio"
         />
       </div>
@@ -204,7 +190,7 @@ export default function Dashboard() {
         <div className="xl:col-span-2 bg-card rounded-lg border border-border/60 p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-semibold">Ocupacion por galpon</h3>
+              <h3 className="font-semibold">Ocupación por ubicación</h3>
               <p className="text-xs text-muted-foreground">
                 {galponesQuery.data ? "Datos live del backend" : galponesQuery.isError ? "No se pudo cargar la API" : "Cargando datos live"}
               </p>
@@ -252,7 +238,7 @@ export default function Dashboard() {
               <div key={alerta.id} className="flex gap-3 p-3 rounded-md bg-muted/40">
                 <span className={`h-2 w-2 rounded-full mt-1.5 shrink-0 ${alertColor(alerta.severidad)}`} />
                 <div className="min-w-0">
-                  <div className="text-sm">{alerta.descripcion}</div>
+                  <div className="text-sm"><SensitiveText category="Dato" value={alerta.descripcion} /></div>
                   <div className="text-xs text-muted-foreground mt-0.5">{formatDate(alerta.fecha_generacion)}</div>
                 </div>
               </div>
@@ -266,7 +252,7 @@ export default function Dashboard() {
           <div className="p-5 border-b border-border">
             <h3 className="font-semibold">Movimientos pendientes de aprobacion</h3>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto focus:outline focus:outline-2 focus:outline-primary" tabIndex={0} role="region" aria-label="Tabla de movimientos pendientes">
             <table className="w-full text-sm">
               <thead className="bg-muted/40 text-xs uppercase text-muted-foreground">
                 <tr>
@@ -298,9 +284,9 @@ export default function Dashboard() {
                 {pendingItems.map((movement, index) => (
                   <tr key={movement.id} className="border-t border-border hover:bg-muted/30 transition">
                     <td className="px-5 py-3 text-muted-foreground">{index + 1}</td>
-                    <td className="px-5 py-3 font-medium">{movement.producto_nombre}</td>
+                    <td className="px-5 py-3 font-medium"><SensitiveText category="Dato" value={movement.producto_nombre} /></td>
                     <td className="px-5 py-3 capitalize text-muted-foreground">{prettyType(movement.tipo)}</td>
-                    <td className="px-5 py-3">{movement.operario_nombre}</td>
+                    <td className="px-5 py-3"><SensitiveText category="Persona" value={movement.operario_nombre} /></td>
                     <td className="px-5 py-3">{movement.galpon_codigo}</td>
                     <td className="px-5 py-3 text-muted-foreground">{formatDate(movement.fecha_hora)}</td>
                     <td className="px-5 py-3 text-right space-x-2">

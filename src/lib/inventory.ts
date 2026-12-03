@@ -1,4 +1,6 @@
 import type { ApiAlerta, ApiContainer, ApiGalpon, ApiSede } from "@/lib/api";
+import { resolveLocationVisualState } from "@/domain/location";
+import type { OrganizationConfig } from "@/domain/organization";
 
 export type EstadoContainer = "disponible" | "medio" | "critico" | "mantenimiento" | "cuarentena";
 export type TipoSede = "embarcacion" | "planta" | "bodega";
@@ -35,6 +37,11 @@ export interface InventoryContainerView {
   tipoProductoPermitido: string;
   posicionFila: number;
   posicionCol: number;
+  /** Categoría del ítem principal almacenado, si hay contenido. */
+  categoria: string | null;
+  /** Coordenadas del editor de layout, cuando existen. */
+  layoutX: number | null;
+  layoutZ: number | null;
 }
 
 export interface InventorySnapshot {
@@ -44,11 +51,11 @@ export interface InventorySnapshot {
 }
 
 export const estadoColor: Record<EstadoContainer, string> = {
-  disponible: "#22C55E",
-  medio: "#EAB308",
-  critico: "#EF4444",
-  mantenimiento: "#9CA3AF",
-  cuarentena: "#8B5CF6",
+  disponible: "hsl(var(--status-disponible))",
+  medio: "hsl(var(--status-medio))",
+  critico: "hsl(var(--status-critico))",
+  mantenimiento: "hsl(var(--status-mantenimiento))",
+  cuarentena: "hsl(var(--status-cuarentena))",
 };
 
 export const estadoLabel: Record<EstadoContainer, string> = {
@@ -59,9 +66,10 @@ export const estadoLabel: Record<EstadoContainer, string> = {
   cuarentena: "Cuarentena",
 };
 
-export const ocupacionToEstado = (ocupacion: number): EstadoContainer => {
-  if (ocupacion < 41) return "disponible";
-  if (ocupacion < 80) return "medio";
+export const ocupacionToEstado = (ocupacion: number, config?: OrganizationConfig): EstadoContainer => {
+  const thresholds = config?.umbrales;
+  if (ocupacion <= (thresholds?.disponible_max ?? 40)) return "disponible";
+  if (ocupacion <= (thresholds?.medio_max ?? 79)) return "medio";
   return "critico";
 };
 
@@ -85,12 +93,16 @@ function toOccupancyPercent(ocupacionActual: number, capacidadMax: number) {
   return Math.round((ocupacionActual / capacidadMax) * 100);
 }
 
-function average(values: number[]) {
-  if (values.length === 0) return 0;
-  return Math.round(values.reduce((total, value) => total + value, 0) / values.length);
+function weightedOccupancy(locations: InventoryContainerView[]) {
+  if (!locations.length) return 0;
+  const units = new Set(locations.map((location) => location.unidadMedida));
+  if (units.size > 1) return Math.round(locations.reduce((sum, location) => sum + location.ocupacion, 0) / locations.length * 100) / 100;
+  const capacity = locations.reduce((sum, location) => sum + Number(location.capacidadMax), 0);
+  const stock = locations.reduce((sum, location) => sum + Number(location.ocupacionActual), 0);
+  return capacity ? Math.round(stock / capacity * 10000) / 100 : 0;
 }
 
-function buildContainer(container: ApiContainer): InventoryContainerView {
+function buildContainer(container: ApiContainer, config?: OrganizationConfig): InventoryContainerView {
   const ocupacion = toOccupancyPercent(container.ocupacion_actual, container.capacidad_max);
   const productoBase = tipoProductoLabelMap[container.tipo_producto_permitido] ?? container.tipo_producto_permitido;
   const hasContent = container.ocupacion_actual > 0;
@@ -99,10 +111,14 @@ function buildContainer(container: ApiContainer): InventoryContainerView {
     id: container.id,
     codigo: container.codigo,
     ocupacion,
-    estado: container.estado as EstadoContainer,
-    producto: hasContent ? productoBase : null,
-    lote: null,
-    vencimiento: null,
+    estado: resolveLocationVisualState({
+      ocupacion_actual: container.ocupacion_actual,
+      capacidad_maxima: container.capacidad_max,
+      estado: container.estado,
+    }, config).estado as EstadoContainer,
+    producto: hasContent ? container.producto_nombre ?? "Contenido histórico incompleto" : null,
+    lote: container.numero_lote ?? null,
+    vencimiento: container.fecha_vencimiento ?? null,
     galponId: container.id_galpon,
     capacidadMax: container.capacidad_max,
     ocupacionActual: container.ocupacion_actual,
@@ -110,6 +126,9 @@ function buildContainer(container: ApiContainer): InventoryContainerView {
     tipoProductoPermitido: container.tipo_producto_permitido,
     posicionFila: container.posicion_fila,
     posicionCol: container.posicion_col,
+    categoria: hasContent ? container.producto_categoria ?? null : null,
+    layoutX: container.layout_x ?? null,
+    layoutZ: container.layout_z ?? null,
   };
 }
 
@@ -118,9 +137,10 @@ export function buildInventorySnapshot(input: {
   galpones: ApiGalpon[];
   containers: ApiContainer[];
   alertas: ApiAlerta[];
+  config?: OrganizationConfig;
 }): InventorySnapshot {
   const containers = input.containers
-    .map(buildContainer)
+    .map((container) => buildContainer(container, input.config))
     .sort((left, right) => {
       if (left.galponId !== right.galponId) {
         return left.galponId.localeCompare(right.galponId);
@@ -167,7 +187,7 @@ export function buildInventorySnapshot(input: {
         codigo: galpon.codigo,
         nombre: galpon.nombre,
         containers: galponContainers.length,
-        ocupacion_prom: average(galponContainers.map((item) => item.ocupacion)),
+        ocupacion_prom: weightedOccupancy(galponContainers),
         sedeId: galpon.id_sede,
       };
     })
@@ -185,13 +205,14 @@ export function buildInventorySnapshot(input: {
     .filter((sede) => sede.estado === "activo")
     .map((sede) => {
       const sedeGalpones = galponesBySede.get(sede.id) ?? [];
-      const occupancyValues = sedeGalpones.map((galpon) => galpon.ocupacion_prom);
+      // Se reutiliza el índice por zona en vez de recorrer todas las ubicaciones por cada sede.
+      const siteLocations = sedeGalpones.flatMap((galpon) => containersByGalpon.get(galpon.id) ?? []);
 
       return {
         id: sede.id,
         nombre: sede.nombre,
         tipo: tipoSedeMap[sede.tipo],
-        ocupacion: average(occupancyValues),
+        ocupacion: weightedOccupancy(siteLocations),
         alertas: alertCountBySede.get(sede.id) ?? 0,
       };
     });

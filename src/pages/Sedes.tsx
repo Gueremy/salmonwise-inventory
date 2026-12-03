@@ -1,11 +1,14 @@
+import { SensitiveText } from "@/privacy/EvidenceMode";
 import { Link } from "react-router-dom";
 import { Ship, Factory, Warehouse, Bell, ArrowRight } from "lucide-react";
 import { ocupacionToEstado, estadoColor } from "@/lib/inventory";
 import { useInventorySnapshot } from "@/hooks/use-inventory-snapshot";
+import { useRole } from "@/context/RoleContext";
 
 const tipoIcon = { embarcacion: Ship, planta: Factory, bodega: Warehouse };
 
 export default function Sedes() {
+  const { organizacion } = useRole();
   const inventoryQuery = useInventorySnapshot();
   const sedes = inventoryQuery.data?.sedes ?? [];
   const galpones = inventoryQuery.data?.galpones ?? [];
@@ -16,10 +19,10 @@ export default function Sedes() {
     <div className="p-6 animate-fade-in">
       <div className="mb-6">
         <p className="text-sm text-muted-foreground">
-          Vista global de las sedes de Skretting Los Lagos.
+          Vista global de los sitios de <SensitiveText category="Empresa" value={organizacion.nombre} />.
         </p>
         <p className="text-xs text-muted-foreground mt-1">
-          {inventoryQuery.isSuccess ? "Datos live desde FastAPI" : inventoryQuery.isError ? "No se pudieron cargar datos desde la API" : "Cargando datos live"}
+          {inventoryQuery.isSuccess ? "Datos actualizados desde la API" : inventoryQuery.isError ? "No se pudieron cargar datos desde la API" : "Cargando datos"}
         </p>
       </div>
 
@@ -44,12 +47,12 @@ export default function Sedes() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {sedes.map((sede) => {
               const Icon = tipoIcon[sede.tipo];
-              const estado = ocupacionToEstado(sede.ocupacion);
+              const estado = ocupacionToEstado(sede.ocupacion, organizacion.configuracion);
 
               return (
                 <Link
                   key={sede.id}
-                  to={`/sedes/${sede.id}`}
+                  to={`/sites/${sede.id}`}
                   className="group bg-card border border-border rounded-lg p-4 hover:shadow-md hover:border-primary transition-all"
                 >
                   <div className="flex items-start justify-between mb-3">
@@ -58,7 +61,7 @@ export default function Sedes() {
                     </div>
                     <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: estadoColor[estado] }} />
                   </div>
-                  <div className="font-semibold text-sm leading-tight mb-1">{sede.nombre}</div>
+                  <div className="font-semibold text-sm leading-tight mb-1"><SensitiveText category="Dato" value={sede.nombre} /></div>
                   <div className="text-xs text-muted-foreground capitalize mb-3">{sede.tipo}</div>
 
                   <div className="text-xs font-medium mb-1 flex justify-between">

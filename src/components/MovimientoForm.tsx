@@ -1,390 +1,367 @@
-import { useEffect, useMemo, useState } from "react";
+import { normalizeSupplierRut } from "@/lib/rut";
+import { MovementStockPreview } from "@/components/MovementStockPreview";
+import { getOfflinePackage } from "@/offline/preparation";
+import { SensitiveText } from "@/privacy/EvidenceMode";
+import { ApiError } from "@/api/errors";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowDownToLine, ArrowUpFromLine, RefreshCw, ShieldCheck, Stethoscope } from "lucide-react";
-import type { InventoryContainerView } from "@/lib/inventory";
 import { useRole } from "@/context/RoleContext";
-import { createMovimiento, fetchProductos } from "@/lib/api";
-import { toast } from "sonner";
+import { fetchItems, fetchLotsByItem } from "@/api/items";
+import { createMovement, fetchMovementTypes } from "@/api/movements";
+import type { CreateMovementPayload, MovementTypeConfig } from "@/domain/movement";
+import { toast } from "@/privacy/notifications";
+import { db } from "@/offline/db";
+import { queueLocalMovement } from "@/offline/movementQueue";
 
+interface LocationOption {
+  id?: string;
+  codigo?: string;
+}
+
+export interface Compensation {
+  id: string; id_item: string; id_lote?: string | null; cantidad: number;
+  id_ubicacion_origen?: string | null; id_ubicacion_destino?: string | null; efecto_stock: string;
+}
 interface Props {
+  compensation?: Compensation;
   open: boolean;
-  onOpenChange: (b: boolean) => void;
-  container?: InventoryContainerView;
-  availableContainers?: InventoryContainerView[];
-  initialTipo?: Tipo;
+  onOpenChange: (open: boolean) => void;
+  container?: LocationOption;
+  availableContainers?: LocationOption[];
+  initialTipo?: string;
 }
 
-type Tipo = "entrada_proveedor" | "salida_produccion" | "traslado_interno";
-
-const tipos: { id: Tipo; label: string; icon: typeof ArrowDownToLine; desc: string }[] = [
-  { id: "entrada_proveedor", label: "Entrada de Proveedor", icon: ArrowDownToLine, desc: "Recepcion de insumo externo" },
-  { id: "salida_produccion", label: "Salida a Produccion", icon: ArrowUpFromLine, desc: "Despacho a planta o ponton" },
-  { id: "traslado_interno", label: "Traslado Interno", icon: RefreshCw, desc: "Movimiento entre containers" },
-];
-
-function formatDateInput(offsetDays = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() + offsetDays);
-  return date.toISOString().slice(0, 10);
-}
-
-function toIsoDate(dateValue: string) {
-  return `${dateValue}T00:00:00`;
-}
+const preferredEffect: Record<string, MovementTypeConfig["efecto_stock"]> = {
+  entrada: "entrada", salida: "salida", traslado: "traslado",
+  entrada_proveedor: "entrada",
+  salida_produccion: "salida",
+  traslado_interno: "traslado",
+};
 
 export const MovimientoForm = ({
-  open,
-  onOpenChange,
-  container,
-  availableContainers = [],
-  initialTipo = "entrada_proveedor",
+  open, onOpenChange, container, availableContainers = [], initialTipo = "entrada_proveedor", compensation,
 }: Props) => {
-  const { usuario, accessToken } = useRole();
+  const { accessToken, hasModule, online, usuario, organizacion } = useRole();
   const queryClient = useQueryClient();
-  const [tipo, setTipo] = useState<Tipo>(initialTipo);
-  const [productoId, setProductoId] = useState("");
-  const [containerOrigenId, setContainerOrigenId] = useState(container?.id ?? availableContainers[0]?.id ?? "");
-  const [containerDestinoId, setContainerDestinoId] = useState("");
-  const [cantidad, setCantidad] = useState("100");
-  const [numeroLote, setNumeroLote] = useState("");
-  const [fechaFabricacion, setFechaFabricacion] = useState(formatDateInput(-30));
-  const [fechaVencimiento, setFechaVencimiento] = useState(formatDateInput(180));
-  const [nombreProveedor, setNombreProveedor] = useState("Skretting Chile Ltda.");
-  const [numGuiaDespacho, setNumGuiaDespacho] = useState("");
-  const [registroSanitario, setRegistroSanitario] = useState("");
-  const [temperaturaAlmacen, setTemperaturaAlmacen] = useState("4");
-  const [numRecetaRetenida, setNumRecetaRetenida] = useState("");
-  const [numAutorizacionSag, setNumAutorizacionSag] = useState("");
-  const [observaciones, setObservaciones] = useState("");
+  const [typeId, setTypeId] = useState("");
+  const [itemId, setItemId] = useState("");
+  const [lotId, setLotId] = useState("");
+  const [newLot, setNewLot] = useState(false);
+  const [lotNumber, setLotNumber] = useState("");
+  const [manufactured, setManufactured] = useState("");
+  const [expires, setExpires] = useState("");
+  const [supplierName, setSupplierName] = useState("");
+  const [supplierRut, setSupplierRut] = useState("");
+  const [savingLocal, setSavingLocal] = useState(false);
+  const [originId, setOriginId] = useState("");
+  const [destinationId, setDestinationId] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [notes, setNotes] = useState("");
+  const [sernapescaCode, setSernapescaCode] = useState("");
+  const [sagAuthorization, setSagAuthorization] = useState("");
+  const [extraAttributes, setExtraAttributes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const initialLocationId = container?.id ?? availableContainers[0]?.id ?? "";
 
-  const productsQuery = useQuery({
-    queryKey: ["productos", accessToken],
-    enabled: Boolean(accessToken),
-    retry: false,
+  const typesQuery = useQuery({
+    queryKey: ["movement-types", accessToken, organizacion.id],
+    enabled: open && Boolean(accessToken),
+    networkMode: "always",
     queryFn: async () => {
-      const response = await fetchProductos(accessToken!);
-      return response.items;
+      if (navigator.onLine) {
+        try {
+          const types = await fetchMovementTypes(accessToken!);
+          await db.movementTypes.bulkPut(types);
+          return types;
+        } catch (cause) {
+          if (!(cause instanceof TypeError)) throw cause;
+        }
+      }
+      return (await getOfflinePackage(organizacion.id, usuario.id)).movement_types;
     },
   });
-
-  const selectedProduct = productsQuery.data?.find((item) => item.id === productoId) ?? null;
-  const showSernapesca = tipo === "entrada_proveedor";
-  const showSAG = tipo === "entrada_proveedor" && selectedProduct?.categoria === "veterinario";
-  const isOperario = usuario.rol === "operario";
-
-  const destinationOptions = useMemo(
-    () => availableContainers.filter((item) => item.id !== containerOrigenId),
-    [availableContainers, containerOrigenId],
-  );
+  const itemsQuery = useQuery({
+    queryKey: ["items", accessToken, organizacion.id],
+    enabled: open && Boolean(accessToken),
+    networkMode: "always",
+    queryFn: async () => {
+      if (navigator.onLine) {
+        try {
+          const items = await fetchItems(accessToken!);
+          await db.items.bulkPut(items);
+          return items;
+        } catch (cause) {
+          if (!(cause instanceof TypeError)) throw cause;
+        }
+      }
+      return (await getOfflinePackage(organizacion.id, usuario.id)).items;
+    },
+  });
+  const lotsQuery = useQuery({
+    queryKey: ["lots", accessToken, organizacion.id, itemId],
+    enabled: open && Boolean(accessToken && itemId),
+    networkMode: "always",
+    queryFn: async () => {
+      if (navigator.onLine) {
+        try {
+          const lots = await fetchLotsByItem(accessToken!, itemId);
+          await db.lots.bulkPut(lots);
+          return lots;
+        } catch (cause) {
+          if (!(cause instanceof TypeError)) throw cause;
+        }
+      }
+      return (await getOfflinePackage(organizacion.id, usuario.id)).lots.filter((lot) => lot.id_item === itemId);
+    },
+  });
 
   useEffect(() => {
     if (!open) return;
-
-    const defaultOriginId = container?.id ?? availableContainers[0]?.id ?? "";
-    setTipo(initialTipo);
-    setProductoId("");
-    setContainerOrigenId(defaultOriginId);
-    setContainerDestinoId("");
-    setCantidad("100");
-    setNumeroLote("");
-    setFechaFabricacion(formatDateInput(-30));
-    setFechaVencimiento(formatDateInput(180));
-    setNombreProveedor("Skretting Chile Ltda.");
-    setNumGuiaDespacho("");
-    setRegistroSanitario("");
-    setTemperaturaAlmacen("4");
-    setNumRecetaRetenida("");
-    setNumAutorizacionSag("");
-    setObservaciones("");
+    setTypeId("");
+    setItemId(compensation?.id_item ?? "");
+    setLotId(compensation?.id_lote ?? "");
+    setNewLot(false); setLotNumber(""); setManufactured(""); setExpires(""); setSupplierName(""); setSupplierRut("");
+    setOriginId(compensation?.id_ubicacion_destino ?? initialLocationId);
+    setDestinationId(compensation?.id_ubicacion_origen ?? "");
+    setQuantity(compensation ? String(compensation.cantidad) : "");
+    setNotes("");
+    setSernapescaCode("");
+    setSagAuthorization("");
+    setExtraAttributes({});
     setError(null);
-  }, [availableContainers, container, initialTipo, open]);
+  }, [open, initialLocationId, initialTipo, compensation]);
 
-  const createMutation = useMutation({
-    mutationFn: ({ accessToken: token, payload }: { accessToken: string; payload: Parameters<typeof createMovimiento>[1] }) =>
-      createMovimiento(token, payload),
-    onSuccess: (data) => {
-      const statusMessage = data.estado === "aprobado" ? "Movimiento registrado y aprobado" : "Movimiento registrado y enviado a flujo";
-      toast.success(statusMessage);
-      queryClient.invalidateQueries({ queryKey: ["inventory-snapshot"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-kpis"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-galpones"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-pending-movements"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-alertas"] });
-      queryClient.invalidateQueries({ queryKey: ["movimientos"] });
+  useEffect(() => {
+    if (!open || typeId || !typesQuery.data?.length) return;
+    const preferred = preferredEffect[initialTipo];
+    const selected = typesQuery.data.find((type) =>
+      type.id === initialTipo || type.codigo === initialTipo || type.efecto_stock === preferred,
+    ) ?? typesQuery.data[0];
+    setTypeId(selected.id);
+  }, [open, typeId, initialTipo, typesQuery.data]);
+
+  const type = typesQuery.data?.find((value) => value.id === typeId);
+  const item = itemsQuery.data?.find((value) => value.id === itemId);
+  const packActive = hasModule("pack_salmonero");
+  const locations = [...availableContainers, ...(container ? [container] : [])]
+    .filter((value, index, all) => value.id && all.findIndex((candidate) => candidate.id === value.id) === index);
+
+  useEffect(() => {
+    if (open && type?.requiere_destino && !type.requiere_origen && container?.id && !destinationId) {
+      setDestinationId(container.id);
+    }
+  }, [open, type, container?.id, destinationId]);
+
+  const queueMovement = async (payload: CreateMovementPayload) => {
+    if (!hasModule("offline_sync")) {
+      setError("Este módulo no permite registrar movimientos sin conexión.");
+      return;
+    }
+    try {
+      setSavingLocal(true);
+      await getOfflinePackage(organizacion.id, usuario.id, true);
+      await queueLocalMovement({
+        uuid_local: payload.uuid_local,
+        id_movimiento_original: payload.id_movimiento_original,
+        lote_nuevo: payload.lote_nuevo, fecha_hora_local: payload.fecha_hora_local,
+        organizationId: organizacion.id, userId: usuario.id,
+        id_tipo_movimiento: payload.id_tipo_movimiento, id_item: payload.id_item,
+        id_lote: payload.id_lote, id_ubicacion_origen: payload.id_ubicacion_origen,
+        id_ubicacion_destino: payload.id_ubicacion_destino, cantidad: payload.cantidad,
+        unidad_medida: payload.unidad_medida, observaciones: payload.observaciones,
+        atributos: payload.atributos,
+      });
+      toast.success("Movimiento guardado en este dispositivo; se sincronizará al recuperar conexión.");
+      onOpenChange(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo guardar el movimiento localmente. Prepara el dispositivo y revisa el espacio disponible.");
+    } finally { setSavingLocal(false); }
+  };
+
+  const mutation = useMutation({
+    mutationFn: async (payload: CreateMovementPayload) => {
+      // Persist before the first HTTP attempt: a lost response must reuse the same UUID.
+      await queueLocalMovement({ ...payload, organizationId: organizacion.id, userId: usuario.id });
+      const request = await createMovement(accessToken!, payload);
+      await db.pendingMovements.update(payload.uuid_local!, {
+        status: "synced", id_movimiento_servidor: request.id,
+        server_state: request.fecha_resolucion ? "sincronizado" : "pendiente",
+      });
+      return request;
+    },
+    onSuccess: (request) => {
+      toast.success(request.estado === "aprobada" ? "Movimiento registrado y aplicado" : "Solicitud de movimiento registrada");
+      for (const key of ["inventory-snapshot", "dashboard-kpis", "dashboard-pending-movements", "movimientos"]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
       onOpenChange(false);
     },
-    onError: (mutationError) => {
-      setError(mutationError instanceof Error ? mutationError.message : "No se pudo registrar el movimiento");
+    onError: async (cause, payload) => {
+      if (cause instanceof TypeError || (cause instanceof ApiError && cause.retryable)) {
+        await queueMovement(payload);
+      } else {
+        if (payload.uuid_local) await db.pendingMovements.update(payload.uuid_local, {
+          status: "rejected", last_error: cause instanceof Error ? cause.message : "Operación rechazada",
+        });
+        setError(cause instanceof Error ? cause.message : "No se pudo registrar el movimiento");
+      }
     },
   });
 
-  const handleSubmit = () => {
-    if (!accessToken) {
-      setError("No hay sesion activa.");
-      return false;
+  const submit = () => {
+    if (savingLocal || mutation.isPending) return;
+    if (compensation && (!online || !navigator.onLine)) { setError("Las correcciones requieren conexión y permiso de ajuste."); return; }
+    if (newLot && type?.efecto_stock === "entrada" && (!lotNumber.trim() || !supplierName.trim() || !supplierRut.trim())) {
+      setError("Completa el lote nuevo, RUT y razón social del proveedor."); return;
     }
-
-    if (!productoId) {
-      setError("Selecciona un producto.");
-      return false;
+    if (newLot && type?.efecto_stock === "entrada" && !normalizeSupplierRut(supplierRut)) {
+      setError("Revisa el RUT del proveedor: el dígito verificador no coincide."); return;
     }
-
-    if (!containerOrigenId) {
-      setError("Selecciona un container origen.");
-      return false;
+    if (newLot && manufactured && expires && manufactured > expires) {
+      setError("La fabricación debe ser anterior al vencimiento."); return;
     }
-
-    if (!numeroLote.trim()) {
-      setError("Ingresa el numero de lote.");
-      return false;
+    if (!accessToken || !type || !item) {
+      setError("Selecciona un tipo de movimiento y un ítem.");
+      return;
     }
-
-    if (!fechaVencimiento) {
-      setError("Ingresa la fecha de vencimiento.");
-      return false;
+    if (type.requiere_origen && !originId || type.requiere_destino && !destinationId) {
+      setError("Selecciona las ubicaciones requeridas para este movimiento.");
+      return;
     }
-
-    if (showSernapesca) {
-      if (!fechaFabricacion || !nombreProveedor.trim() || !numGuiaDespacho.trim() || !registroSanitario.trim()) {
-        setError("Completa todos los campos SERNAPESCA.");
-        return false;
-      }
+    if (!Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
+      setError("La cantidad debe ser mayor que cero.");
+      return;
     }
-
-    if (tipo === "traslado_interno" && !containerDestinoId) {
-      setError("Selecciona el container destino.");
-      return false;
+    if (packActive && (!sernapescaCode.trim() || !sagAuthorization.trim())) {
+      setError("Completa los identificadores SERNAPESCA y SAG del pack activo.");
+      return;
     }
-
-    if (showSAG && (!numRecetaRetenida.trim() || !numAutorizacionSag.trim())) {
-      setError("Completa los campos SAG para productos veterinarios.");
-      return false;
+    if (type.campos_adicionales?.some((field) => field.requerido && !extraAttributes[field.nombre]?.trim())) {
+      setError("Completa los atributos requeridos para este tipo de movimiento.");
+      return;
     }
-
+    const attributes: Record<string, unknown> = { ...extraAttributes };
+    if (packActive) {
+      attributes.codigo_concesion_sernapesca = sernapescaCode.trim();
+      attributes.autorizacion_sag = sagAuthorization.trim();
+    }
     setError(null);
-    return true;
+    const payload: CreateMovementPayload = {
+      id_movimiento_original: compensation?.id,
+      uuid_local: crypto.randomUUID(),
+      fecha_hora_local: new Date().toISOString(),
+      ...(newLot && type.efecto_stock === "entrada" ? { lote_nuevo: {
+        numero_lote: lotNumber.trim(), proveedor: { rut: normalizeSupplierRut(supplierRut)!, razon_social: supplierName.trim() },
+        fecha_fabricacion: manufactured ? new Date(manufactured).toISOString() : null,
+        fecha_vencimiento: expires ? new Date(expires).toISOString() : null,
+      }} : {}),
+      id_tipo_movimiento: type.id,
+      id_item: item.id,
+      id_lote: newLot && type.efecto_stock === "entrada" ? null : lotId || null,
+      id_ubicacion_origen: type.requiere_origen ? originId : null,
+      id_ubicacion_destino: type.requiere_destino ? destinationId : null,
+      cantidad: Number(quantity),
+      unidad_medida: item.unidad_medida,
+      observaciones: notes.trim() || null,
+      atributos: attributes,
+    };
+    if (!online || !navigator.onLine) {
+      void queueMovement(payload);
+    } else {
+      mutation.mutate(payload);
+    }
   };
-
-  const submitRealMovement = () => {
-    if (!accessToken || !productoId || !containerOrigenId) return;
-
-    createMutation.mutate({
-      accessToken,
-      payload: {
-        id_container: containerOrigenId,
-        id_producto: productoId,
-        tipo,
-        cantidad: Number(cantidad),
-        numero_lote: numeroLote.trim(),
-        fecha_vencimiento: toIsoDate(fechaVencimiento),
-        fecha_fabricacion: showSernapesca ? toIsoDate(fechaFabricacion) : undefined,
-        nombre_proveedor: showSernapesca ? nombreProveedor.trim() : undefined,
-        num_guia_despacho: showSernapesca ? numGuiaDespacho.trim() : undefined,
-        registro_sanitario: showSernapesca ? registroSanitario.trim() : undefined,
-        temperatura_almacen: showSernapesca ? Number(temperaturaAlmacen) : undefined,
-        num_receta_retenida: showSAG ? numRecetaRetenida.trim() : undefined,
-        num_autorizacion_sag: showSAG ? numAutorizacionSag.trim() : undefined,
-        id_container_destino: tipo === "traslado_interno" ? containerDestinoId : undefined,
-        observaciones: observaciones.trim() || undefined,
-      },
-    });
-  };
-
-  const originContainer = availableContainers.find((item) => item.id === containerOrigenId);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Registrar movimiento</DialogTitle>
-          <DialogDescription>
-            El formulario ahora registra movimientos reales contra FastAPI.
-          </DialogDescription>
+          <DialogTitle>{compensation ? "Movimiento compensatorio" : "Registrar movimiento"}</DialogTitle>
+          <DialogDescription>Los tipos, permisos y reglas provienen de tu organización.</DialogDescription>
         </DialogHeader>
-
-        <div className="space-y-5">
-          <div>
-            <Label className="mb-2 block">Tipo de movimiento</Label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {tipos.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTipo(item.id)}
-                  className={`text-left p-3 rounded-md border-2 transition ${
-                    tipo === item.id ? "border-primary bg-primary/5" : "border-border hover:border-primary/40"
-                  }`}
-                >
-                  <item.icon className={`h-5 w-5 mb-1.5 ${tipo === item.id ? "text-primary" : "text-muted-foreground"}`} />
-                  <div className="text-sm font-semibold">{item.label}</div>
-                  <div className="text-[11px] text-muted-foreground">{item.desc}</div>
-                </button>
-              ))}
-            </div>
+        <div className="space-y-4">
+          {(typesQuery.isError || itemsQuery.isError) && <p role="alert" className="text-destructive text-sm">No se pudieron cargar los catálogos. Revisa tu conexión o permisos.</p>}
+          {!navigator.onLine && (!typesQuery.data?.length || !itemsQuery.data?.length) && <p role="alert" className="text-destructive text-sm">No hay catálogos guardados para crear este movimiento sin conexión.</p>}
+          <div className="space-y-1">
+            <Label htmlFor="movement-type">Tipo de movimiento</Label>
+            <Select value={typeId} onValueChange={setTypeId}>
+              <SelectTrigger id="movement-type"><SelectValue placeholder="Selecciona tipo" /></SelectTrigger>
+              <SelectContent>{typesQuery.data?.map((value) => <SelectItem key={value.id} value={value.id}>{value.nombre}</SelectItem>)}</SelectContent>
+            </Select>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label>Producto</Label>
-              <Select value={productoId} onValueChange={setProductoId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecciona producto" />
-                </SelectTrigger>
-                <SelectContent>
-                  {productsQuery.data?.map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.nombre} · {product.categoria}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
+          {type?.requiere_origen && (
+            <div className="space-y-1">
+                <Label htmlFor="movement-origin">Ubicación de origen</Label>
+              <Select disabled={Boolean(compensation)} value={originId} onValueChange={setOriginId}>
+                <SelectTrigger id="movement-origin"><SelectValue placeholder="Selecciona origen" /></SelectTrigger>
+                <SelectContent>{locations.map((value) => <SelectItem key={value.id} value={value.id!}>{value.codigo ?? value.id}</SelectItem>)}</SelectContent>
               </Select>
             </div>
-
-            <div className="space-y-2">
-              <Label>Container origen</Label>
-              {container ? (
-                <div className="h-10 rounded-md border border-border px-3 flex items-center text-sm">
-                  {container.codigo}
-                </div>
-              ) : (
-                <Select value={containerOrigenId} onValueChange={setContainerOrigenId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Selecciona container" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {availableContainers.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {item.codigo} · {item.ocupacion}%
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
+          )}
+          {type?.requiere_destino && (
+            <div className="space-y-1">
+                <Label htmlFor="movement-destination">Ubicación de destino</Label>
+              <Select disabled={Boolean(compensation)} value={destinationId} onValueChange={setDestinationId}>
+                <SelectTrigger id="movement-destination"><SelectValue placeholder="Selecciona destino" /></SelectTrigger>
+              <SelectContent>{locations.filter((value) => !type.requiere_origen || value.id !== originId).map((value) => <SelectItem key={value.id} value={value.id!}>{value.codigo ?? value.id}</SelectItem>)}</SelectContent>
+              </Select>
             </div>
-
-            {tipo === "traslado_interno" && (
-              <div className="space-y-2 sm:col-span-2">
-                <Label>Container destino</Label>
-                <Select value={containerDestinoId} onValueChange={setContainerDestinoId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Selecciona destino" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {destinationOptions.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {item.codigo} · {item.ocupacion}%
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label>Cantidad</Label>
-              <Input type="number" min="1" value={cantidad} onChange={(event) => setCantidad(event.target.value)} />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Numero de lote</Label>
-              <Input value={numeroLote} onChange={(event) => setNumeroLote(event.target.value)} placeholder="LOT-2026-..." />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Fecha de vencimiento</Label>
-              <Input type="date" value={fechaVencimiento} onChange={(event) => setFechaVencimiento(event.target.value)} />
-            </div>
-
-            <div className="space-y-2">
-              <Label>Unidad referencial</Label>
-              <div className="h-10 rounded-md border border-border px-3 flex items-center text-sm text-muted-foreground">
-                {selectedProduct?.unidad_medida ?? originContainer?.codigo ?? "Se define por producto/container"}
-              </div>
-            </div>
-
-            <div className="space-y-2 sm:col-span-2">
-              <Label>Observaciones</Label>
-              <Textarea rows={2} value={observaciones} onChange={(event) => setObservaciones(event.target.value)} placeholder="Opcional" />
-            </div>
+          )}
+          <div className="space-y-1">
+            <Label htmlFor="movement-item">Ítem</Label>
+            <Select disabled={Boolean(compensation)} value={itemId} onValueChange={(value) => { setItemId(value); setLotId(""); }}>
+              <SelectTrigger id="movement-item"><SelectValue placeholder="Selecciona ítem" /></SelectTrigger>
+              <SelectContent>{itemsQuery.data?.map((value) => <SelectItem key={value.id} value={value.id}><SensitiveText category="Dato" value={value.nombre} /> ({value.codigo})</SelectItem>)}</SelectContent>
+            </Select>
           </div>
-
-          {showSernapesca && (
-            <div className="rounded-md border border-secondary/30 bg-secondary/5 p-4 space-y-3 animate-fade-in">
-              <div className="flex items-center gap-2 text-secondary font-semibold text-sm">
-                <ShieldCheck className="h-4 w-4" /> Datos SERNAPESCA
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="Fecha de fabricacion *" type="date" value={fechaFabricacion} onChange={setFechaFabricacion} />
-                <Field label="Nombre del proveedor *" value={nombreProveedor} onChange={setNombreProveedor} />
-                <Field label="N° guia de despacho *" value={numGuiaDespacho} onChange={setNumGuiaDespacho} />
-                <Field label="Temperatura almacen *" value={temperaturaAlmacen} onChange={setTemperaturaAlmacen} placeholder="°C" />
-                <Field label="Registro sanitario *" value={registroSanitario} onChange={setRegistroSanitario} className="sm:col-span-2" />
-              </div>
+          <div className="space-y-1">
+            <Label htmlFor="movement-lot">Lote (opcional)</Label>
+            <Select disabled={Boolean(compensation)} value={lotId || "none"} onValueChange={(value) => setLotId(value === "none" ? "" : value)}>
+              <SelectTrigger id="movement-lot"><SelectValue placeholder="Sin lote" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Sin lote</SelectItem>
+                {lotsQuery.data?.map((value) => <SelectItem key={value.id} value={value.id}>{value.numero_lote}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1"><Label htmlFor="movement-quantity">Cantidad</Label><Input id="movement-quantity" readOnly={Boolean(compensation)} type="number" min="0.0001" step="any" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></div>
+            <div className="space-y-1"><Label htmlFor="movement-unit">Unidad</Label><Input id="movement-unit" readOnly value={item?.unidad_medida ?? ""} /></div>
+          </div>
+          <MovementStockPreview itemId={itemId} lotId={lotId} newLotNumber={newLot ? lotNumber : undefined} locationIds={[originId, destinationId]} unit={item?.unidad_medida ?? ""} types={typesQuery.data ?? []} />
+          {type?.campos_adicionales?.map((field) => (
+            <div key={field.nombre} className="space-y-1">
+              <Label htmlFor={`movement-extra-${field.nombre}`}>{field.label}</Label>
+              <Input id={`movement-extra-${field.nombre}`} required={field.requerido} value={extraAttributes[field.nombre] ?? ""} onChange={(event) => setExtraAttributes((current) => ({ ...current, [field.nombre]: event.target.value }))} />
+            </div>
+          ))}
+          {!compensation && type?.efecto_stock === "entrada" && <div className="space-y-2 border rounded p-3">
+            <label className="flex gap-2 text-sm"><input type="checkbox" checked={newLot} onChange={(e) => setNewLot(e.target.checked)} />Recibir un lote nuevo</label>
+            {newLot && <>
+              <Label htmlFor="new-lot-number">Número de lote</Label><Input id="new-lot-number" value={lotNumber} onChange={(e) => setLotNumber(e.target.value)} />
+              <Label htmlFor="supplier-name">Razón social del proveedor</Label><Input id="supplier-name" value={supplierName} onChange={(e) => setSupplierName(e.target.value)} />
+              <Label htmlFor="supplier-rut">RUT del proveedor</Label><Input id="supplier-rut" value={supplierRut} onChange={(e) => setSupplierRut(e.target.value)} placeholder="76123456-0" />
+              <Label htmlFor="lot-manufactured">Fabricación</Label><Input id="lot-manufactured" type="date" value={manufactured} onChange={(e) => setManufactured(e.target.value)} />
+              <Label htmlFor="lot-expires">Vencimiento</Label><Input id="lot-expires" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+            </>}
+          </div>}
+          {packActive && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1"><Label htmlFor="movement-sernapesca">Código concesión SERNAPESCA</Label><Input id="movement-sernapesca" value={sernapescaCode} onChange={(event) => setSernapescaCode(event.target.value)} /></div>
+              <div className="space-y-1"><Label htmlFor="movement-sag">Autorización SAG</Label><Input id="movement-sag" value={sagAuthorization} onChange={(event) => setSagAuthorization(event.target.value)} /></div>
             </div>
           )}
-
-          {showSAG && (
-            <div className="rounded-md border border-status-cuarentena/30 bg-status-cuarentena/5 p-4 space-y-3 animate-fade-in">
-              <div className="flex items-center gap-2 text-status-cuarentena font-semibold text-sm">
-                <Stethoscope className="h-4 w-4" /> Datos SAG
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="N° receta retenida *" value={numRecetaRetenida} onChange={setNumRecetaRetenida} />
-                <Field label="N° autorizacion SAG *" value={numAutorizacionSag} onChange={setNumAutorizacionSag} />
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-              {error}
-            </div>
-          )}
+          <div className="space-y-1"><Label htmlFor="movement-notes">Observaciones</Label><Textarea id="movement-notes" value={notes} onChange={(event) => setNotes(event.target.value)} /></div>
+          {error && <p role="alert" className="text-sm text-destructive"><SensitiveText category="Dato" value={error} /></p>}
         </div>
-
-        <div className="flex justify-end gap-2 pt-2 border-t border-border">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button
-            className="bg-primary hover:bg-secondary"
-            disabled={createMutation.isPending || productsQuery.isLoading}
-            onClick={() => {
-              if (handleSubmit()) {
-                submitRealMovement();
-              }
-            }}
-          >
-            {createMutation.isPending ? "Registrando..." : isOperario ? "Registrar movimiento" : "Registrar movimiento"}
-          </Button>
-        </div>
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button><Button onClick={submit} disabled={savingLocal || mutation.isPending || typesQuery.isLoading || itemsQuery.isLoading}>Registrar</Button></div>
       </DialogContent>
     </Dialog>
   );
 };
-
-const Field = ({
-  label,
-  type = "text",
-  placeholder,
-  className = "",
-  value,
-  onChange,
-}: {
-  label: string;
-  type?: string;
-  placeholder?: string;
-  className?: string;
-  value: string;
-  onChange: (value: string) => void;
-}) => (
-  <div className={`space-y-1.5 ${className}`}>
-    <Label className="text-xs">{label}</Label>
-    <Input type={type} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />
-  </div>
-);

@@ -1,9 +1,12 @@
+import { SensitiveText } from "@/privacy/EvidenceMode";
 import { Link } from "react-router-dom";
 import { Boxes } from "lucide-react";
 import { ocupacionToEstado, estadoColor } from "@/lib/inventory";
 import { useInventorySnapshot } from "@/hooks/use-inventory-snapshot";
+import { useRole } from "@/context/RoleContext";
 
 export default function Inventario() {
+  const { organizacion } = useRole();
   const inventoryQuery = useInventorySnapshot();
   const sedes = inventoryQuery.data?.sedes ?? [];
   const galpones = inventoryQuery.data?.galpones ?? [];
@@ -30,22 +33,22 @@ export default function Inventario() {
           return (
             <Link
               key={sede.id}
-              to={`/sedes/${sede.id}`}
+              to={`/sites/${sede.id}`}
               className="bg-card border border-border rounded-lg p-5 hover:border-primary hover:shadow-md transition"
             >
               <div className="flex items-center gap-2 mb-3">
                 <Boxes className="h-5 w-5 text-primary" />
-                <h3 className="font-semibold">{sede.nombre}</h3>
+                <h3 className="font-semibold"><SensitiveText category="Dato" value={sede.nombre} /></h3>
               </div>
               <div className="flex gap-1.5 mt-2">
                 {sedeGalpones.map((galpon) => {
-                  const estado = ocupacionToEstado(galpon.ocupacion_prom);
+                  const estado = ocupacionToEstado(galpon.ocupacion_prom, organizacion.configuracion);
 
                   return (
                     <div
                       key={galpon.id}
                       className="flex-1 rounded p-2 text-[11px]"
-                      style={{ backgroundColor: `${estadoColor[estado]}22`, color: estadoColor[estado] }}
+                      style={{ backgroundColor: estadoColor[estado].replace(/\)$/, " / 0.13)"), color: estadoColor[estado] }}
                     >
                       <div className="font-bold">{galpon.codigo}</div>
                       <div>{galpon.ocupacion_prom}%</div>

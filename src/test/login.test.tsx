@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import Login from "@/pages/Login";
 import { RoleProvider } from "@/context/RoleContext";
 
@@ -16,11 +17,13 @@ vi.mock("@/lib/api", () => ({
 
 function renderLogin() {
   return render(
-    <MemoryRouter>
-      <RoleProvider>
-        <Login />
-      </RoleProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <RoleProvider>
+          <Login />
+        </RoleProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -39,8 +42,8 @@ describe("Login", () => {
 
     expect(screen.queryByText(/Usuario demo/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Skretting2026!/i)).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/Correo electronico/i)).toHaveValue("");
-    expect(screen.getByLabelText(/Contrasena/i)).toHaveValue("");
+    expect(screen.getByLabelText(/Correo electrónico/i)).toHaveValue("");
+    expect(screen.getByLabelText(/Contraseña/i)).toHaveValue("");
   });
 
   it("keeps submit disabled until the user enters credentials", async () => {
@@ -51,10 +54,10 @@ describe("Login", () => {
     const submit = screen.getByRole("button", { name: /Ingresar/i });
     expect(submit).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText(/Correo electronico/i), {
+    fireEvent.change(screen.getByLabelText(/Correo electrónico/i), {
       target: { value: "usuario@empresa.cl" },
     });
-    fireEvent.change(screen.getByLabelText(/Contrasena/i), {
+    fireEvent.change(screen.getByLabelText(/Contraseña/i), {
       target: { value: "secreto" },
     });
 

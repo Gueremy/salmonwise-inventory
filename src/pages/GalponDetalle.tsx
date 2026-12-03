@@ -1,150 +1,185 @@
-import { useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { SensitiveText } from "@/privacy/EvidenceMode";
+import { lazy, useMemo, useState, useEffect } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
-import { estadoColor } from "@/lib/inventory";
-import { GalponScene } from "@/components/three/GalponScene";
+import { SceneBoundary, SceneLoading } from "@/components/three/SceneBoundary";
+import { detectWebGL } from "@/components/three/sceneQuality";
+import { ZoneGrid2D } from "@/components/two-d/ZoneGrid2D";
+import { LocationDetailDrawer } from "@/components/locations/LocationDetailDrawer";
 import { StatusLegend } from "@/components/StatusLegend";
 import { Button } from "@/components/ui/button";
-import { StatusBadge } from "@/components/StatusBadge";
-import { Package, ClipboardEdit, X, Grid3X3, Archive, type LucideIcon } from "lucide-react";
+import { ClipboardEdit, Box, Grid3X3 } from "lucide-react";
 import { MovimientoForm } from "@/components/MovimientoForm";
 import { useInventorySnapshot } from "@/hooks/use-inventory-snapshot";
 
+// El motor 3D se descarga solo al abrir esta vista.
+const ZoneScene = lazy(() => import("@/components/three/ZoneScene").then((module) => ({ default: module.ZoneScene })));
+
 export default function GalponDetalle() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const focusId = searchParams.get("focus");
+  const modeParam = searchParams.get("mode");
+
   const inventoryQuery = useInventorySnapshot();
   const galpones = inventoryQuery.data?.galpones ?? [];
   const sedes = inventoryQuery.data?.sedes ?? [];
-  const containers = inventoryQuery.data?.containers ?? [];
-  const galpon = galpones.find((item) => item.id === id);
-  const sede = sedes.find((item) => item.id === galpon?.sedeId);
   const display = useMemo(
-    () => containers.filter((item) => item.galponId === id),
-    [containers, id],
+    () => (inventoryQuery.data?.containers ?? []).filter((item) => item.galponId === id),
+    [inventoryQuery.data?.containers, id],
   );
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(focusId);
   const [openMov, setOpenMov] = useState(false);
+  // Sin WebGL, o si la escena falla, la pantalla sigue operativa en 2D.
+  const [sceneAvailable, setSceneAvailable] = useState(detectWebGL);
+  const [viewMode, setViewMode] = useState<"3d" | "2d">(modeParam === "2d" || !sceneAvailable ? "2d" : "3d");
+  const disableScene = () => {
+    setSceneAvailable(false);
+    setViewMode("2d");
+  };
+
+  useEffect(() => {
+    if (focusId) {
+      setSelectedId(focusId);
+    }
+  }, [focusId]);
+
   const selected = display.find((item) => item.id === selectedId) ?? null;
 
   if (inventoryQuery.isLoading) {
-    return <div className="p-6 text-sm text-muted-foreground">Cargando galpon...</div>;
+    return <div className="p-6 text-sm text-muted-foreground">Cargando zona y ubicaciones...</div>;
   }
 
   if (inventoryQuery.isError) {
-    return <div className="p-6 text-sm text-muted-foreground">No se pudo cargar el galpon desde la API.</div>;
+    return <div className="p-6 text-sm text-muted-foreground">No se pudo cargar la zona desde la API.</div>;
   }
 
+  const galpon = galpones.find((item) => item.id === id);
+  const sede = sedes.find((item) => item.id === galpon?.sedeId);
+
   if (!galpon || !sede) {
-    return <div className="p-6">Galpon no encontrado.</div>;
+    return <div className="p-6">Zona no encontrada.</div>;
   }
 
   const ocupacionPromedio = display.length > 0
     ? Math.round(display.reduce((total, container) => total + container.ocupacion, 0) / display.length)
     : galpon.ocupacion_prom;
 
+  const grid2D = (
+    <ZoneGrid2D
+      locations={display}
+      selectedId={selectedId}
+      onSelect={(loc) => setSelectedId(loc.id)}
+      highlightedId={focusId}
+    />
+  );
+
   return (
     <div className="p-6 animate-fade-in">
       <Breadcrumbs
         items={[
-          { label: "Sedes", to: "/sedes" },
-          { label: sede.nombre, to: `/sedes/${sede.id}` },
-          { label: `Galpon ${galpon.codigo} · ${galpon.nombre}` },
+          { label: "Lugares", to: "/sites" },
+          { sensitive: true, label: sede.nombre, to: `/sites/${sede.id}` },
+          { sensitive: true, label: `Zona ${galpon.codigo} · ${galpon.nombre}` },
         ]}
       />
 
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_360px] gap-6">
         <div className="min-w-0 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-bold">Galpon {galpon.codigo} - {galpon.nombre}</h2>
+              <h2 className="text-xl font-bold tracking-tight">
+                Zona {galpon.codigo} — <SensitiveText category="Dato" value={galpon.nombre} />
+              </h2>
               <p className="text-sm text-muted-foreground">
-                {display.length} containers · ocupacion promedio {ocupacionPromedio}%
+                {display.length} ubicaciones registradas · ocupación promedio {ocupacionPromedio}%
               </p>
             </div>
-            <Button onClick={() => setOpenMov(true)} className="bg-primary hover:bg-secondary" disabled={display.length === 0}>
-              <ClipboardEdit className="h-4 w-4 mr-2" /> Registrar movimiento
-            </Button>
+
+            <div className="flex items-center gap-2">
+              {/* Switch 2D / 3D */}
+              <div className="flex items-center rounded-lg border border-border p-1 bg-muted/40">
+                <Button
+                  size="sm"
+                  variant={viewMode === "3d" ? "default" : "ghost"}
+                  className="h-7 px-2.5 text-xs gap-1.5"
+                  onClick={() => setViewMode("3d")}
+                  disabled={!sceneAvailable}
+                  title={sceneAvailable ? undefined : "La vista 3D no está disponible en este dispositivo"}
+                >
+                  <Box className="h-3.5 w-3.5" /> 3D
+                </Button>
+                <Button
+                  size="sm"
+                  variant={viewMode === "2d" ? "default" : "ghost"}
+                  className="h-7 px-2.5 text-xs gap-1.5"
+                  onClick={() => setViewMode("2d")}
+                >
+                  <Grid3X3 className="h-3.5 w-3.5" /> 2D
+                </Button>
+              </div>
+
+              <Button
+                onClick={() => setOpenMov(true)}
+                className="bg-primary hover:bg-secondary h-9"
+                disabled={display.length === 0}
+              >
+                <ClipboardEdit className="h-4 w-4 mr-2" /> Registrar movimiento
+              </Button>
+            </div>
           </div>
+
+          {/* Renderizado condicional 2D / 3D */}
+          {!sceneAvailable && (
+            <p role="status" className="text-xs text-muted-foreground">
+              La vista 3D no está disponible en este dispositivo. Se muestra la vista 2D.
+            </p>
+          )}
           {display.length > 0 ? (
-            <GalponScene containers={display} selectedId={selectedId} onSelect={(container) => setSelectedId(container.id)} />
+            viewMode === "3d" && sceneAvailable ? (
+              <SceneBoundary
+                onError={disableScene}
+                loading={<SceneLoading className="h-[min(600px,70vh)] min-h-[320px]" />}
+                fallback={grid2D}
+              >
+                <ZoneScene
+                  locations={display}
+                  selectedId={selectedId}
+                  onSelect={(loc) => setSelectedId(loc.id)}
+                  highlightedId={focusId}
+                  onUnavailable={disableScene}
+                />
+              </SceneBoundary>
+            ) : (
+              grid2D
+            )
           ) : (
-            <div className="rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
-              Este galpon no tiene containers disponibles para visualizar.
+            <div className="rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground text-center">
+              Esta zona no tiene ubicaciones disponibles para visualizar.
             </div>
           )}
+
           <StatusLegend />
         </div>
 
-        <aside className="bg-card border border-border rounded-lg p-5 h-fit sticky top-20">
-          {!selected ? (
-            <div className="text-center py-12 text-muted-foreground">
-              <Package className="h-10 w-10 mx-auto mb-3 opacity-40" />
-              <p className="text-sm">Selecciona un container en la escena 3D para ver detalle.</p>
-            </div>
-          ) : (
-            <div className="space-y-4 animate-fade-in">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="text-xs text-muted-foreground">Container</div>
-                  <h3 className="text-xl font-bold">{selected.codigo}</h3>
-                </div>
-                <button onClick={() => setSelectedId(null)} className="text-muted-foreground hover:text-foreground">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <StatusBadge estado={selected.estado} />
-
-              <div className="space-y-3 pt-2 border-t border-border">
-                <Row label="Tipo permitido" value={selected.tipoProductoPermitido} icon={Package} />
-                <div>
-                  <div className="text-xs text-muted-foreground mb-1 flex justify-between">
-                    <span>Ocupacion</span>
-                    <span className="font-semibold">{selected.ocupacion}%</span>
-                  </div>
-                  <div className="h-2 bg-muted rounded-full overflow-hidden">
-                    <div className="h-full" style={{ width: `${selected.ocupacion}%`, backgroundColor: estadoColor[selected.estado] }} />
-                  </div>
-                  <div className="text-[11px] text-muted-foreground mt-1">
-                    {selected.ocupacionActual} / {selected.capacidadMax} {selected.unidadMedida}
-                  </div>
-                </div>
-                <Row label="Posicion" value={`Fila ${selected.posicionFila}, Col ${selected.posicionCol}`} icon={Grid3X3} />
-                <Row label="Codigo interno" value={selected.id} icon={Archive} />
-                <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  La API actual del backend no expone lote, proveedor ni vencimiento por container.
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-2">
-                <Button className="w-full bg-primary hover:bg-secondary" onClick={() => setOpenMov(true)} disabled={display.length === 0}>
-                  Registrar movimiento
-                </Button>
-                <Button variant="outline" className="w-full" disabled>
-                  Historial completo pendiente de integrar
-                </Button>
-              </div>
-            </div>
-          )}
-        </aside>
+        {/* Inspector lateral genérico */}
+        <LocationDetailDrawer
+          availableLocations={inventoryQuery.data?.containers ?? []}
+          location={selected}
+          onClose={() => setSelectedId(null)}
+          zoneName={galpon.codigo}
+          onRefresh={() => inventoryQuery.refetch()}
+        />
       </div>
 
-      <MovimientoForm
-        open={openMov}
-        onOpenChange={setOpenMov}
-        container={selected ?? undefined}
-        availableContainers={display}
-      />
+      {openMov && (
+        <MovimientoForm
+          open={openMov}
+          onOpenChange={setOpenMov}
+          availableContainers={display}
+        />
+      )}
     </div>
   );
 }
-
-const Row = ({ label, value, icon: Icon }: { label: string; value: string; icon?: LucideIcon }) => (
-  <div className="flex items-start justify-between gap-3 text-sm">
-    <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-      {Icon && <Icon className="h-3.5 w-3.5" />}
-      {label}
-    </span>
-    <span className="text-right font-medium">{value}</span>
-  </div>
-);
