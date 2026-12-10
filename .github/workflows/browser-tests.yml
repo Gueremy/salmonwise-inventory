@@ -1,13 +1,13 @@
 name: Browser integration
 on:
   push:
-    branches: [v3]
+    branches: [main, v3, 'fix/portfolio-api-origin']
   workflow_dispatch:
     inputs:
       backend_ref:
         description: Backend ref containing the matching SalmoTrack changes
         required: true
-        default: v3
+        default: main
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Gueremy/AXIOUS
-          ref: ${{ inputs.backend_ref || 'v3' }}
+          ref: ${{ inputs.backend_ref || (github.ref_name == 'v3' && 'v3' || 'main') }}
           path: backend
       - uses: actions/setup-node@v4
         with:
@@ -37,8 +37,11 @@ jobs:
         working-directory: frontend
       - run: npm run test:e2e
         working-directory: frontend
+        env:
+          VITE_API_BASE_URL: http://localhost:8000
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: browser-results
           path: frontend/test-results/
+

@@ -1,5 +1,6 @@
 import { ApiError } from "./errors";
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+import { API_BASE_URL } from './config';
+export { API_BASE_URL } from './config';
 
 type UnauthorizedHandler = (token: string | null | undefined) => void | string | null | Promise<string | null>;
 let onUnauthorizedHandler: UnauthorizedHandler | null = null;
@@ -102,3 +103,4 @@ export async function apiFetchAllPages<T>(
   }
   return items;
 }
+

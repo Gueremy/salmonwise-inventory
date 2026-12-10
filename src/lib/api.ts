@@ -2,7 +2,7 @@ import { ApiError } from "@/api/errors";
 import { approveMovement, fetchMovementRequests, fetchMovements, rejectMovement } from "@/api/movements";
 import { apiFetch } from "@/api/client";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+import { API_BASE_URL } from '@/api/config';
 
 export interface AuthTokens {
   access_token: string;
@@ -468,3 +468,4 @@ export async function approveMovimiento(accessToken: string, id: string) {
 export async function rejectMovimiento(accessToken: string, id: string, motivo_rechazo: string) {
   return rejectMovement(accessToken, id, motivo_rechazo);
 }
+
