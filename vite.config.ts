@@ -1,9 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { componentTagger } from "lovable-tagger";
+import { resolveApiBase } from './src/api/base-url.mjs';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
@@ -15,6 +16,14 @@ export default defineConfig(({ mode }) => ({
     },
   },
   plugins: [{
+    name: 'validate-public-api-origin',
+    configResolved(config) {
+      if (config.command === 'build') {
+        const env = loadEnv(mode, config.root, 'VITE_');
+        resolveApiBase(env.VITE_API_BASE_URL, true);
+      }
+    },
+  }, {
     name: "offline-build-assets",
     apply: "build",
     writeBundle(options, bundle) {
@@ -31,3 +40,4 @@ export default defineConfig(({ mode }) => ({
     dedupe: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime", "@tanstack/react-query", "@tanstack/query-core"],
   },
 }));
+
